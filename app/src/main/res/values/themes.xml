@@ -1,0 +1,8 @@
+<resources>
+    <style name="Theme.SoundGrab" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF121212</item>
+        <item name="android:statusBarColor">#FF121212</item>
+        <item name="android:navigationBarColor">#FF000000</item>
+    </style>
+    <color name="ic_bg">#FF1DB954</color>
+</resources>
