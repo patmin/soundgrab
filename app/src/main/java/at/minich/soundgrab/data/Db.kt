@@ -17,7 +17,7 @@ import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
-@Entity(tableName = "track", indices = [Index(value = ["uri"], unique = true)])
+@Entity(tableName = "track", indices = [Index(value = ["uri"], unique = true), Index("dupKey"), Index("fileHash")])
 data class Track(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val title: String,
@@ -40,6 +40,14 @@ data class Track(
     val truePeak: Float? = null,
     val playCount: Int = 0,
     val lastPlayed: Long = 0,
+    /** Normalisierter Schlüssel "künstler|titel" zur Duplikat-Erkennung */
+    val dupKey: String? = null,
+    /** Kurz-Hash der Datei (Größe + Anfang + Ende) – erkennt identische Dateien */
+    val fileHash: String? = null,
+    val year: Int? = null,
+    val genre: String? = null,
+    /** Online-Datenbanken (Deezer/iTunes/MusicBrainz) bereits abgefragt */
+    val metaChecked: Boolean = false,
 )
 
 @Entity(tableName = "playlist")
@@ -90,6 +98,39 @@ interface MusicDao {
 
     @Query("SELECT uri FROM track")
     suspend fun allUris(): List<String>
+
+    @Query("SELECT * FROM track")
+    suspend fun allTracks(): List<Track>
+
+    @Query("SELECT * FROM track WHERE dupKey = :key")
+    suspend fun byDupKey(key: String): List<Track>
+
+    @Query("SELECT * FROM track WHERE fileHash = :hash LIMIT 1")
+    suspend fun byHash(hash: String): Track?
+
+    @Query("SELECT * FROM track WHERE metaChecked = 0")
+    suspend fun tracksNeedingMeta(): List<Track>
+
+    @Query("UPDATE track SET metaChecked = 0 WHERE id = :id")
+    suspend fun resetMetaChecked(id: Long)
+
+    @Query("UPDATE track SET metaChecked = 0")
+    suspend fun resetMetaChecked()
+
+    @Query("UPDATE OR IGNORE playlist_track SET trackId = :keep WHERE trackId = :drop")
+    suspend fun movePlaylistRefs(drop: Long, keep: Long)
+
+    /** Duplikat [drop] in [keep] zusammenführen (Playlists, Favorit, Wiedergaben) und entfernen. */
+    @Transaction
+    suspend fun mergeInto(drop: Track, keep: Track) {
+        movePlaylistRefs(drop.id, keep.id)
+        update(keep.copy(
+            favorite = keep.favorite || drop.favorite,
+            playCount = keep.playCount + drop.playCount,
+            lastPlayed = maxOf(keep.lastPlayed, drop.lastPlayed),
+        ))
+        deleteTrack(drop.id)
+    }
 
     @Query("SELECT * FROM track WHERE normalized = 0 AND loudness IS NULL")
     suspend fun tracksNeedingAnalysis(): List<Track>
@@ -172,7 +213,19 @@ interface MusicDao {
     }
 }
 
-@Database(entities = [Track::class, Playlist::class, PlaylistTrack::class], version = 1, exportSchema = false)
+val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+    override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+        db.execSQL("ALTER TABLE track ADD COLUMN dupKey TEXT")
+        db.execSQL("ALTER TABLE track ADD COLUMN fileHash TEXT")
+        db.execSQL("ALTER TABLE track ADD COLUMN year INTEGER")
+        db.execSQL("ALTER TABLE track ADD COLUMN genre TEXT")
+        db.execSQL("ALTER TABLE track ADD COLUMN metaChecked INTEGER NOT NULL DEFAULT 0")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_track_dupKey ON track(dupKey)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_track_fileHash ON track(fileHash)")
+    }
+}
+
+@Database(entities = [Track::class, Playlist::class, PlaylistTrack::class], version = 2, exportSchema = false)
 abstract class AppDatabase : RoomDatabase() {
     abstract fun dao(): MusicDao
 
@@ -180,6 +233,7 @@ abstract class AppDatabase : RoomDatabase() {
         @Volatile private var instance: AppDatabase? = null
         fun get(ctx: Context): AppDatabase = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "soundgrab.db")
+                .addMigrations(MIGRATION_1_2)
                 .build().also { instance = it }
         }
     }

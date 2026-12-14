@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.ImageSearch
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
@@ -175,6 +176,8 @@ fun TrackMenu(ctx: TrackMenuCtx, vm: MainViewModel, onDismiss: () -> Unit) {
                 Column(Modifier.padding(start = 12.dp)) {
                     Text(t.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     Text(t.artist, color = C.Sub, maxLines = 1)
+                    val info = listOfNotNull(t.album, t.year?.toString(), t.genre).joinToString(" · ")
+                    if (info.isNotBlank()) Text(info, color = C.Muted, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             HorizontalDivider(color = C.CardHi, modifier = Modifier.padding(vertical = 6.dp))
@@ -196,6 +199,7 @@ fun TrackMenu(ctx: TrackMenuCtx, vm: MainViewModel, onDismiss: () -> Unit) {
                 }
             }
             MenuItem(Icons.Default.Edit, "Titel/Künstler bearbeiten") { edit = true }
+            MenuItem(Icons.Default.ImageSearch, "Cover & Infos online suchen") { vm.refreshMeta(t); onDismiss() }
             MenuItem(Icons.Default.Delete, "Löschen", tint = C.Error) { confirmDelete = true }
         }
     }

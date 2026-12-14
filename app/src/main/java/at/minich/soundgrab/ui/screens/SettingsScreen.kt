@@ -23,6 +23,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -75,6 +82,37 @@ fun SettingsScreen(vm: MainViewModel, nav: Nav) {
         item {
             Toggle("Quell-Playlists übernehmen", "Bei Playlist-Links automatisch eine gleichnamige Playlist anlegen.", s.importSourcePlaylists) { v ->
                 vm.updateSettings { it.copy(importSourcePlaylists = v) }
+            }
+        }
+
+        item { Header("Bibliothek & Infos") }
+        item {
+            Toggle("Cover & Infos online ergänzen", "Album, Jahr, Genre und Cover aus Deezer, iTunes und MusicBrainz – für Downloads und Importe.",
+                s.onlineMeta) { v -> vm.updateSettings { it.copy(onlineMeta = v) } }
+        }
+        item {
+            Toggle("Offizielle Album-Cover bevorzugen", "Bei Downloads das echte Albumcover statt des Video-Vorschaubilds verwenden.",
+                s.officialCovers) { v -> vm.updateSettings { it.copy(officialCovers = v) } }
+        }
+        item { Action("Cover & Infos für alle Titel neu suchen") { vm.refreshMeta() } }
+        item {
+            var dupCount by remember { mutableStateOf<Int?>(null) }
+            val scope = rememberCoroutineScope()
+            Action("Duplikate suchen") { scope.launch { dupCount = vm.countDuplicates() } }
+            dupCount?.let { n ->
+                AlertDialog(
+                    onDismissRequest = { dupCount = null }, containerColor = C.Card,
+                    title = { Text(if (n == 0) "Keine Duplikate" else "$n doppelte Titel gefunden") },
+                    text = {
+                        Text(if (n == 0) "Jeder Song ist nur einmal in deiner Bibliothek."
+                        else "Die beste Version bleibt (mit Cover, normalisiert, Favorit). Playlists und Favoriten werden übernommen. Dateien auf dem Handy bleiben unangetastet.")
+                    },
+                    confirmButton = {
+                        if (n > 0) TextButton({ vm.removeDuplicates(); dupCount = null }) { Text("Zusammenführen", color = C.Green) }
+                        else TextButton({ dupCount = null }) { Text("OK") }
+                    },
+                    dismissButton = { if (n > 0) TextButton({ dupCount = null }) { Text("Abbrechen") } },
+                )
             }
         }
 

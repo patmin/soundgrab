@@ -23,7 +23,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FileOpen
+import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.LibraryAdd
 import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.Settings
@@ -69,9 +71,19 @@ fun LibraryScreen(vm: MainViewModel, nav: Nav) {
     var menu by remember { mutableStateOf<TrackMenuCtx?>(null) }
 
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { vm.convertFiles(it) }
-    val audioPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
-        if (ok) vm.importDeviceMusic()
+    var pendingAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val mediaPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        if (res.values.any { it }) pendingAction?.invoke() else vm.toast.tryEmit("Ohne Berechtigung kann ich keine Musik finden")
+        pendingAction = null
     }
+    fun withMediaPermission(action: () -> Unit) {
+        pendingAction = action
+        mediaPerms.launch(
+            if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.READ_MEDIA_VIDEO)
+            else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        )
+    }
+    val pickTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let { vm.importTree(it) } }
 
     val sorted = remember(tracks, sort) {
         when (sort) {
@@ -143,12 +155,19 @@ fun LibraryScreen(vm: MainViewModel, nav: Nav) {
     if (addSheet) ModalBottomSheet(onDismissRequest = { addSheet = false }, containerColor = C.Card) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 12.dp)) {
             MenuItem(Icons.Default.LibraryAdd, "Playlist erstellen") { addSheet = false; newPlaylist = true }
-            MenuItem(Icons.Default.FileOpen, "Dateien vom Handy zu MP3 konvertieren") {
+            Text("Importieren – doppelte Songs werden automatisch übersprungen", color = C.Sub,
+                style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp))
+            MenuItem(Icons.Default.Download, "Downloads-Ordner durchsuchen") {
+                addSheet = false; withMediaPermission { vm.importDownloads() }
+            }
+            MenuItem(Icons.Default.Folder, "Ordner auswählen (inkl. Unterordner)") {
+                addSheet = false; pickTree.launch(null)
+            }
+            MenuItem(Icons.Default.FileOpen, "Einzelne Dateien auswählen") {
                 addSheet = false; pickFiles.launch(arrayOf("audio/*", "video/*"))
             }
-            MenuItem(Icons.Default.PhoneAndroid, "Vorhandene Musik vom Gerät übernehmen") {
-                addSheet = false
-                audioPerm.launch(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO else Manifest.permission.READ_EXTERNAL_STORAGE)
+            MenuItem(Icons.Default.PhoneAndroid, "Alle Musik vom Gerät übernehmen") {
+                addSheet = false; withMediaPermission { vm.importDeviceMusic() }
             }
         }
     }

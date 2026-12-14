@@ -35,6 +35,8 @@ class App : Application() {
                 FFmpeg.getInstance().init(this@App)
                 engineStatus.value = "yt-dlp ${YoutubeDL.getInstance().version(this@App) ?: ""}"
                 engineReady.complete(true)
+                // Duplikat-Schlüssel + fehlende Cover/Infos für bestehende Titel nachtragen
+                at.minich.soundgrab.download.Jobs.enrich(this@App)
                 autoUpdate()
             } catch (e: Exception) {
                 Log.e(TAG, "Init fehlgeschlagen", e)

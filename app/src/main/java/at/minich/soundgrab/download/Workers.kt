@@ -18,6 +18,9 @@ import androidx.work.workDataOf
 import at.minich.soundgrab.App
 import at.minich.soundgrab.R
 import at.minich.soundgrab.data.Track
+import at.minich.soundgrab.library.Dedup
+import at.minich.soundgrab.library.EnrichWorker
+import at.minich.soundgrab.library.ImportWorker
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
@@ -51,14 +54,33 @@ object Jobs {
         WorkManager.getInstance(ctx).enqueueUniqueWork("queue", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
 
-    fun import(ctx: Context, uris: List<Uri>, playlistId: Long = -1) {
+    private fun enqueueImport(ctx: Context, label: String, data: Data) {
         val req = OneTimeWorkRequestBuilder<ImportWorker>()
-            .setInputData(workDataOf(K_URIS to uris.map { it.toString() }.toTypedArray(), K_PLAYLIST to playlistId,
-                K_TITLE to "${uris.size} Datei(en) konvertieren"))
+            .setInputData(data)
             .addTag(TAG_IMPORT)
-            .addTag("title:${uris.size} Datei(en) konvertieren")
+            .addTag("title:$label")
             .build()
         WorkManager.getInstance(ctx).enqueueUniqueWork("queue", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
+    }
+
+    fun import(ctx: Context, uris: List<Uri>, playlistId: Long = -1) = enqueueImport(ctx, "${uris.size} Datei(en) importieren",
+        workDataOf(ImportWorker.K_MODE to ImportWorker.MODE_FILES, K_URIS to uris.map { it.toString() }.toTypedArray(), K_PLAYLIST to playlistId))
+
+    fun importTree(ctx: Context, tree: Uri, label: String) = enqueueImport(ctx, "Ordner „$label“ importieren",
+        workDataOf(ImportWorker.K_MODE to ImportWorker.MODE_TREE, ImportWorker.K_TREE to tree.toString()))
+
+    fun importDownloads(ctx: Context) = enqueueImport(ctx, "Downloads-Ordner importieren",
+        workDataOf(ImportWorker.K_MODE to ImportWorker.MODE_DOWNLOADS))
+
+    fun importDevice(ctx: Context) = enqueueImport(ctx, "Musik vom Gerät übernehmen",
+        workDataOf(ImportWorker.K_MODE to ImportWorker.MODE_DEVICE))
+
+    /** Cover + Infos online ergänzen (läuft im Hintergrund, eine Instanz). */
+    fun enrich(ctx: Context) {
+        val req = OneTimeWorkRequestBuilder<EnrichWorker>()
+            .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+            .build()
+        WorkManager.getInstance(ctx).enqueueUniqueWork("enrich", ExistingWorkPolicy.APPEND_OR_REPLACE, req)
     }
 
     fun analyze(ctx: Context) {
@@ -141,6 +163,7 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
             if (lines.isEmpty()) return fail(cleanError(resp.second))
 
             var count = 0
+            var skipped = 0
             for ((i, line) in lines.withIndex()) {
                 val f = line.split('\t')
                 var file = File(f.getOrNull(0) ?: continue)
@@ -173,16 +196,24 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 }
 
                 val meta = MediaSaver.readMeta(app, file = file)
-                val saved = MediaSaver.saveMp3(app, file, "$artist - $title", title, artist)
-                val trackId = app.db.dao().insert(
-                    Track(
-                        title = title, artist = artist, album = meta.album,
-                        durationMs = meta.durationMs, uri = saved.uri.toString(), path = saved.path,
-                        coverPath = meta.coverPath, sourceUrl = webUrl, normalized = normalized,
-                    )
-                )
+                // Kein Song zwei mal: schon vorhanden -> nicht speichern, nur in Playlist eintragen
+                val existing = Dedup.findExisting(app.db.dao(), artist, title, meta.durationMs)
+                val trackId = if (existing != null) {
+                    skipped++
+                    meta.coverPath?.let { File(it).delete() }
+                    existing.id
+                } else {
+                    val saved = MediaSaver.saveMp3(app, file, "$artist - $title", title, artist)
+                    app.db.dao().insert(
+                        Track(
+                            title = title, artist = artist, album = meta.album,
+                            durationMs = meta.durationMs, uri = saved.uri.toString(), path = saved.path,
+                            coverPath = meta.coverPath, sourceUrl = webUrl, normalized = normalized,
+                            dupKey = Dedup.key(artist, title),
+                        )
+                    ).also { if (it > 0) count++ }
+                }
                 if (trackId > 0) {
-                    count++
                     if (playlistId > 0) app.db.dao().addToPlaylist(playlistId, trackId)
                     if (sourcePlaylist != null && settings.importSourcePlaylists && lines.size > 1) {
                         val pid = app.db.dao().playlistByName(sourcePlaylist)?.id
@@ -193,7 +224,14 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
                 file.delete()
             }
             if (!settings.normalizeOnConvert) Jobs.analyze(app)
-            return Result.success(workDataOf(Jobs.K_DONE to count, Jobs.K_TITLE to label))
+            if (count > 0) Jobs.enrich(app)
+            val msg = when {
+                count == 0 && skipped > 0 -> "Schon in deiner Bibliothek"
+                skipped > 0 -> "$count neu, $skipped schon vorhanden"
+                count == 1 -> "Fertig"
+                else -> "Fertig – $count Songs"
+            }
+            return Result.success(workDataOf(Jobs.K_DONE to count, Jobs.K_TITLE to label, Jobs.K_LINE to msg))
         } catch (e: YoutubeDL.CanceledException) {
             return fail("Abgebrochen")
         } catch (e: Exception) {
@@ -268,65 +306,6 @@ class DownloadWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(c
     private fun fg(title: String, text: String, progress: Int) = ForegroundInfo(
         notifId, Jobs.notification(app, title, text, progress), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
     )
-}
-
-/** Lokale Audio-/Videodateien (vom Handy) nach MP3 konvertieren + normalisieren. */
-class ImportWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
-    private val app = ctx.applicationContext as App
-
-    override suspend fun doWork(): Result {
-        val uris = inputData.getStringArray(Jobs.K_URIS)?.map { Uri.parse(it) } ?: return Result.success()
-        val playlistId = inputData.getLong(Jobs.K_PLAYLIST, -1)
-        val s = app.prefs.state.value
-        setForeground(ForegroundInfo(id.hashCode(), Jobs.notification(app, "Konvertieren", "Vorbereiten …", -1),
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
-        if (!app.engineReady.await()) return Result.success(workDataOf(Jobs.K_ERROR to "ffmpeg nicht verfügbar"))
-        val dir = File(app.cacheDir, "import/$id").apply { mkdirs() }
-        var ok = 0
-        val errors = mutableListOf<String>()
-        try {
-            for ((i, uri) in uris.withIndex()) {
-                val name = queryName(uri) ?: "Datei ${i + 1}"
-                setProgress(workDataOf(Jobs.K_PROGRESS to i * 100f / uris.size, Jobs.K_LINE to "Konvertiere $name"))
-                setForeground(ForegroundInfo(id.hashCode(), Jobs.notification(app, "Konvertieren ${i + 1}/${uris.size}", name, i * 100 / uris.size),
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC))
-                val input = File(dir, "in_${UUID.randomUUID()}")
-                app.contentResolver.openInputStream(uri)?.use { inp -> input.outputStream().use { inp.copyTo(it) } }
-                val mime = app.contentResolver.getType(uri) ?: ""
-                val out = File(dir, "out_$i.mp3")
-                val r = FFmpegRunner.toMp3(app, input, out, mime.startsWith("audio"), s.normalizeOnConvert, s.targetLufs, s.mp3Quality)
-                input.delete()
-                if (r.exitCode != 0 || !out.exists()) {
-                    errors += name; Log.w(App.TAG, r.log.takeLast(2000)); continue
-                }
-                val meta = MediaSaver.readMeta(app, file = out)
-                val base = name.substringBeforeLast('.')
-                val (guessArtist, guessTitle) = base.split(" - ", limit = 2).let {
-                    if (it.size == 2) it[0].trim() to it[1].trim() else null to base
-                }
-                val title = meta.title?.takeIf { it.isNotBlank() } ?: guessTitle
-                val artist = meta.artist?.takeIf { it.isNotBlank() } ?: guessArtist ?: "Unbekannt"
-                val saved = MediaSaver.saveMp3(app, out, "$artist - $title", title, artist)
-                val tid = app.db.dao().insert(Track(
-                    title = title, artist = artist, album = meta.album, durationMs = meta.durationMs,
-                    uri = saved.uri.toString(), path = saved.path, coverPath = meta.coverPath, normalized = s.normalizeOnConvert,
-                ))
-                if (tid > 0) { ok++; if (playlistId > 0) app.db.dao().addToPlaylist(playlistId, tid) }
-                out.delete()
-            }
-        } finally {
-            dir.deleteRecursively()
-        }
-        if (!s.normalizeOnConvert) Jobs.analyze(app)
-        val data = Data.Builder().putInt(Jobs.K_DONE, ok).putString(Jobs.K_TITLE, inputData.getString(Jobs.K_TITLE))
-        if (errors.isNotEmpty()) data.putString(Jobs.K_ERROR, "Fehlgeschlagen: " + errors.joinToString())
-        return Result.success(data.build())
-    }
-
-    private fun queryName(uri: Uri): String? =
-        app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
-            if (it.moveToFirst()) it.getString(0) else null
-        }
 }
 
 /** Misst die Lautheit nicht normalisierter Titel (z. B. vom Gerät übernommen) für die Wiedergabe-Normalisierung. */

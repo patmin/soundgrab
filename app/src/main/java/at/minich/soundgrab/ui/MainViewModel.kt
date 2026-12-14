@@ -18,6 +18,7 @@ import at.minich.soundgrab.download.Jobs
 import at.minich.soundgrab.download.MediaSaver
 import at.minich.soundgrab.download.SearchEngine
 import at.minich.soundgrab.download.SearchResult
+import at.minich.soundgrab.library.Dedup
 import at.minich.soundgrab.player.PlayerConnection
 import com.yausername.youtubedl_android.YoutubeDL
 import kotlinx.coroutines.Dispatchers
@@ -105,8 +106,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         toast.tryEmit("Zur Warteschlange hinzugefügt")
     }
 
-    fun download(r: SearchResult, playlistId: Long = -1) =
+    fun download(r: SearchResult, playlistId: Long = -1) {
+        val existing = findInLibrary(r)
+        if (existing != null) {
+            if (playlistId > 0) addToPlaylist(playlistId, existing.id)
+            else toast.tryEmit("„${existing.title}“ ist schon in deiner Bibliothek")
+            return
+        }
         download(r.url, "${r.artist.removeSuffix(" - Topic")} – ${r.title}", playlistId, r.artist.removeSuffix(" - Topic"))
+    }
+
+    /** Ist das Suchergebnis schon in der Bibliothek? (Künstler+Titel, auch "Künstler - Titel"-Videotitel) */
+    fun findInLibrary(r: SearchResult): Track? {
+        val dur = (r.durationSec ?: 0) * 1000L
+        val artist = r.artist.removeSuffix(" - Topic")
+        val keys = buildList {
+            add(Dedup.key(artist, r.title))
+            val parts = r.title.split(Regex("\\s+[-–]\\s+"), limit = 2)
+            if (parts.size == 2) { add(Dedup.key(parts[0], parts[1])); add(Dedup.key(parts[1], parts[0])) }
+        }.toSet()
+        return tracks.value.firstOrNull { t ->
+            (t.dupKey ?: Dedup.key(t.artist, t.title)) in keys && Dedup.sameLength(t.durationMs, dur)
+        }
+    }
 
     fun cancelDownload(id: java.util.UUID) = wm.cancelWorkById(id)
     fun clearFinished() = wm.pruneWork()
@@ -190,7 +212,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Entfernt den Titel aus der App; [deleteFile] löscht auch die MP3. */
     fun deleteTrack(t: Track, deleteFile: Boolean) = viewModelScope.launch {
         if (deleteFile) withContext(Dispatchers.IO) {
-            try { a.contentResolver.delete(Uri.parse(t.uri), null, null) } catch (e: Exception) {
+            try {
+                val u = Uri.parse(t.uri)
+                if (android.provider.DocumentsContract.isDocumentUri(a, u)) android.provider.DocumentsContract.deleteDocument(a.contentResolver, u)
+                else a.contentResolver.delete(u, null, null)
+            } catch (e: Exception) {
                 Log.w(App.TAG, "Datei nicht löschbar", e)
                 toast.tryEmit("Datei konnte nicht gelöscht werden – nur aus der Bibliothek entfernt")
             }
@@ -199,37 +225,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         dao.deleteTrack(t.id)
     }
 
-    /** Vorhandene Musik vom Gerät in die Bibliothek übernehmen (ohne Kopie). */
-    fun importDeviceMusic() = viewModelScope.launch(Dispatchers.IO) {
-        val known = dao.allUris().toHashSet()
-        val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
-        val proj = arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE, MediaStore.Audio.Media.ARTIST,
-            MediaStore.Audio.Media.ALBUM, MediaStore.Audio.Media.DURATION, MediaStore.Audio.Media.DATA)
-        var added = 0
-        a.contentResolver.query(collection, proj, "${MediaStore.Audio.Media.IS_MUSIC} != 0", null, null)?.use { c ->
-            while (c.moveToNext()) {
-                val uri = ContentUris.withAppendedId(collection, c.getLong(0))
-                if (uri.toString() in known) continue
-                val dur = c.getLong(4)
-                if (dur in 1..29_999) continue // Klingeltöne etc.
-                val meta = MediaSaver.readMeta(a, uri = uri)
-                val id = dao.insert(Track(
-                    title = c.getString(1) ?: "Unbekannt",
-                    artist = c.getString(2)?.takeIf { it != "<unknown>" } ?: "Unbekannt",
-                    album = c.getString(3), durationMs = dur, uri = uri.toString(), path = c.getString(5),
-                    coverPath = meta.coverPath,
-                ))
-                if (id > 0) added++
-            }
+    /** Vorhandene Musik vom Gerät in die Bibliothek übernehmen (ohne Kopie, ohne Duplikate). */
+    fun importDeviceMusic() { Jobs.importDevice(a); toast.tryEmit("Gerätemusik wird übernommen …") }
+
+    /** Downloads-Ordner nach Musik und Videos durchsuchen (Videos werden zu MP3). */
+    fun importDownloads() { Jobs.importDownloads(a); toast.tryEmit("Downloads-Ordner wird durchsucht …") }
+
+    /** Beliebigen Ordner (inkl. Unterordner) importieren. */
+    fun importTree(tree: Uri) {
+        try {
+            a.contentResolver.takePersistableUriPermission(tree, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (e: Exception) { Log.w(App.TAG, "Keine dauerhafte Berechtigung", e) }
+        val name = android.provider.DocumentsContract.getTreeDocumentId(tree).substringAfterLast(':').substringAfterLast('/').ifBlank { "Ordner" }
+        Jobs.importTree(a, tree, name)
+        toast.tryEmit("Ordner „$name“ wird importiert …")
+    }
+
+    /** Cover & Infos für einen Titel (oder alle) neu aus den Online-Datenbanken holen. */
+    fun refreshMeta(t: Track? = null) = viewModelScope.launch {
+        if (t != null) dao.resetMetaChecked(t.id) else dao.resetMetaChecked()
+        Jobs.enrich(a)
+        toast.tryEmit(if (t != null) "Suche Cover & Infos …" else "Cover & Infos werden für alle Titel gesucht")
+    }
+
+    /** Anzahl doppelter Titel in der Bibliothek. */
+    suspend fun countDuplicates(): Int = withContext(Dispatchers.Default) {
+        Dedup.groups(dao.allTracks()).sumOf { it.size - 1 }
+    }
+
+    /** Duplikate zusammenführen: beste Version bleibt, Playlists/Favoriten werden übernommen. Dateien bleiben unangetastet. */
+    fun removeDuplicates() = viewModelScope.launch {
+        var removed = 0
+        for (g in Dedup.groups(dao.allTracks())) {
+            val keep = g.maxBy { Dedup.quality(it) }
+            g.filter { it.id != keep.id }.forEach { dao.mergeInto(it, dao.track(keep.id) ?: keep); removed++ }
         }
-        toast.tryEmit(if (added > 0) "$added Titel übernommen – Lautheit wird im Hintergrund gemessen" else "Keine neuen Titel gefunden")
-        if (added > 0) Jobs.analyze(a)
+        toast.tryEmit(if (removed > 0) "$removed Duplikate zusammengeführt" else "Keine Duplikate gefunden")
     }
 
     fun convertFiles(uris: List<Uri>, playlistId: Long = -1) {
         if (uris.isEmpty()) return
         Jobs.import(a, uris, playlistId)
-        toast.tryEmit("${uris.size} Datei(en) werden konvertiert")
+        toast.tryEmit("${uris.size} Datei(en) werden importiert")
     }
 
     // ---------------- Einstellungen ----------------

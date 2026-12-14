@@ -12,7 +12,12 @@ Musik/Musikvideos von 1000+ Seiten laden → immer MP3 → Playlists → abspiel
 - **Immer MP3** (320 kbit/s, V0 oder 192), Cover quadratisch eingebettet, Tags aufgeräumt
 - **Lautstärke-Normalisierung**: beim Konvertieren (EBU R128 loudnorm, Ziel −14 LUFS einstellbar)
   und bei der Wiedergabe für Titel vom Gerät (Lautheit wird gemessen, Gain beim Abspielen)
-- **Lokale Dateien** (Audio/Video) vom Handy zu MP3 konvertieren; vorhandene Musik übernehmen
+- **Import**: Downloads-Ordner durchsuchen, beliebigen Ordner (inkl. Unterordner) wählen, einzelne Dateien
+  oder alle Gerätemusik. MP3s werden übernommen, alles andere (m4a, flac, wav, Videos …) wird zu MP3 konvertiert.
+- **Kein Song zwei mal**: Duplikate werden bei Import *und* Download erkannt (identische Datei per Hash
+  oder gleicher Künstler+Titel bei ähnlicher Dauer). „Duplikate suchen“ führt bestehende zusammen.
+- **Cover & Infos** (Album, Jahr, Genre, Schreibweise) aus Deezer, iTunes und MusicBrainz/Cover Art Archive –
+  offizielle Album-Cover statt Video-Thumbnails; bei eigenen MP3s auch in die Datei geschrieben
 - **Player**: Hintergrund-Wiedergabe, Benachrichtigung/Lockscreen, Zufall, Wiederholen (alle/einen),
   Warteschlange, Als Nächstes spielen, Sleep-Timer, Lieblingssongs, Kopfhörer-ab → Pause
 - **Playlists**: erstellen, umbenennen, löschen, sortieren, Songs hinzufügen/entfernen

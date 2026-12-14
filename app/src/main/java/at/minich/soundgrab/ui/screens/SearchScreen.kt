@@ -73,6 +73,7 @@ fun SearchScreen(vm: MainViewModel, nav: Nav) {
     val pending by vm.pendingUrls.collectAsState()
     val player by vm.player.state.collectAsState()
     val downloads by vm.downloads.collectAsState()
+    @Suppress("UNUSED_VARIABLE") val library by vm.tracks.collectAsState() // neu zeichnen, wenn sich die Bibliothek ändert
     val focus = LocalFocusManager.current
     val clipboard = LocalClipboardManager.current
     var text by remember { mutableStateOf(s.query) }
@@ -141,11 +142,11 @@ fun SearchScreen(vm: MainViewModel, nav: Nav) {
         val best = s.results.firstOrNull()
         if (best != null) {
             item { SectionTitle("Beste Wahl") }
-            item { BestCard(best, best.url in pending, onDownload = { vm.download(best) }, onPlaylist = { toPlaylist = best }) }
+            item { BestCard(best, best.url in pending || vm.findInLibrary(best) != null, onDownload = { vm.download(best) }, onPlaylist = { toPlaylist = best }) }
             if (s.results.size > 1) {
                 item { SectionTitle("Weitere Treffer") }
                 items(s.results.drop(1), key = { it.url }) { r ->
-                    ResultRow(r, r.url in pending, onDownload = { vm.download(r) }, onPlaylist = { toPlaylist = r })
+                    ResultRow(r, r.url in pending || vm.findInLibrary(r) != null, onDownload = { vm.download(r) }, onPlaylist = { toPlaylist = r })
                 }
             }
         }

@@ -63,8 +63,8 @@ fun DownloadsScreen(vm: MainViewModel, nav: Nav) {
                         d.state == WorkInfo.State.RUNNING -> d.line.ifBlank { "Läuft …" }
                         d.running -> "Wartet"
                         d.state == WorkInfo.State.CANCELLED -> "Abgebrochen"
-                        d.error != null -> d.error + if (d.done > 0) " (${d.done} OK)" else ""
-                        else -> if (d.done == 1) "Fertig" else "Fertig – ${d.done} Songs"
+                        d.error != null -> d.error
+                        else -> d.line.ifBlank { if (d.done == 1) "Fertig" else "Fertig – ${d.done} Songs" }
                     }
                     Text(sub, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,
                         color = if (d.error != null && !d.running) C.Error else C.Sub)

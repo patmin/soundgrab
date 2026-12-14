@@ -30,6 +30,10 @@ class Prefs(ctx: Context) {
         val searchYoutube: Boolean = true,
         val searchYtMusic: Boolean = true,
         val searchSoundcloud: Boolean = true,
+        /** Cover + Infos aus Deezer / iTunes / MusicBrainz ergänzen */
+        val onlineMeta: Boolean = true,
+        /** Bei Downloads das offizielle Album-Cover statt Video-Thumbnail verwenden */
+        val officialCovers: Boolean = true,
     )
 
     private fun read() = Settings(
@@ -43,6 +47,8 @@ class Prefs(ctx: Context) {
         searchYoutube = sp.getBoolean("searchYoutube", true),
         searchYtMusic = sp.getBoolean("searchYtMusic", true),
         searchSoundcloud = sp.getBoolean("searchSoundcloud", true),
+        onlineMeta = sp.getBoolean("onlineMeta", true),
+        officialCovers = sp.getBoolean("officialCovers", true),
     )
 
     fun update(block: (Settings) -> Settings) {
@@ -58,6 +64,8 @@ class Prefs(ctx: Context) {
             .putBoolean("searchYoutube", s.searchYoutube)
             .putBoolean("searchYtMusic", s.searchYtMusic)
             .putBoolean("searchSoundcloud", s.searchSoundcloud)
+            .putBoolean("onlineMeta", s.onlineMeta)
+            .putBoolean("officialCovers", s.officialCovers)
             .apply()
         _state.value = s
     }
